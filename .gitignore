@@ -1,0 +1,40 @@
+# Rust build output
+/target/
+
+# Installer build output
+installer/output/
+
+# Local promo videos and covers
+/宣传片/
+
+# Logs
+*.log
+*.log.bak
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.tmp
+
+# Local env & private keys
+.env
+.env.*
+*.key
+*.pem
+installer/signing.key
+
+# Scratch & debug dumps（根目录下划线开头的临时文件 / 参考资料目录）
+/_*
+
+# Test audio files
+/testdata/
+.tmp-test/
+.zcodeignore
+.zcode/
+
+# WorkBuddy local workspace data
+.workbuddy/

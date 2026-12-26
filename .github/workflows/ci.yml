@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # 手动触发（含在 fork 上跑而不必开 PR）
+  workflow_dispatch:
+
+jobs:
+  check-windows:
+    name: check (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Rust 单元测试
+        # --locked：Cargo.toml 与 Cargo.lock 不同步时直接失败，
+        # 版本变更必须经由显式 cargo update 评审，杜绝 CI 顺手升级
+        run: cargo test --workspace --locked
+
+      - name: 发布构建检查
+        run: cargo build -p rgmusic-app --release --locked
+
+  check-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            label: x64
+          - runner: ubuntu-24.04-arm
+            label: arm64
+    name: check (Linux ${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxcb1-dev \
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libfontconfig1-dev \
+            libgtk-3-dev pkg-config
+
+      - name: Rust 单元测试
+        run: cargo test --workspace --locked
+
+      - name: 构建检查
+        run: cargo check -p rgmusic-app --locked
+
+  check-macos:
+    name: check (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Rust 单元测试
+        run: cargo test --workspace --locked
+
+      - name: 构建检查
+        run: cargo check -p rgmusic-app --locked

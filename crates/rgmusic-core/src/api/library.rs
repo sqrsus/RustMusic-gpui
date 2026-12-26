@@ -1,0 +1,422 @@
+//! 媒体库：曲目列表 / 文件夹管理 / 扫描进度 / 拖拽导入 / 喜欢
+
+
+use crate::db;
+use crate::library;
+use crate::models::{Folder, TrackMeta};
+use crate::AppCore;
+// ---------- 媒体库 ----------
+pub async fn list_tracks(core: &std::sync::Arc<AppCore>) -> Result<Vec<TrackMeta>, String> {
+    let conn = core.db.lock();
+    // 返回全量记录（含 missing 软删除），由前端按视图过滤：
+    // 资料库隐藏 missing，“我喜欢/最近播放”保留记录（文件没了也显示，仅是引用）
+    Ok(db::list_tracks(&conn))
+}
+
+/// 最近一次扫描进度快照（WebView 挂起期间 scan://progress 事件丢失，恢复后补发）
+pub async fn get_scan_state(core: &std::sync::Arc<AppCore>) -> Result<serde_json::Value, String> {
+    Ok(core.scan_last.lock().clone())
+}
+pub async fn list_folders(core: &std::sync::Arc<AppCore>) -> Result<Vec<Folder>, String> {
+    let conn = core.db.lock();
+    Ok(db::list_folders(&conn))
+}
+pub async fn add_folder(
+    core: &std::sync::Arc<AppCore>,
+    path: String,
+) -> Result<(), String> {
+    let p = std::path::PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err("该路径不是文件夹".into());
+    }
+    let norm = library::norm_path(&p);
+    let added = {
+        let conn = core.db.lock();
+        db::add_folder(&conn, &norm).map(|(_, added)| added)?
+    };
+    if added {
+        library::spawn_scan(&core);
+    }
+    Ok(())
+}
+pub async fn remove_folder(
+    core: &std::sync::Arc<AppCore>,
+    id: i64,
+) -> Result<(), String> {
+    {
+        let conn = core.db.lock();
+        db::remove_folder(&conn, id);
+    }
+    library::spawn_scan(&core);
+    Ok(())
+}
+pub async fn rescan(core: &std::sync::Arc<AppCore>) -> Result<(), String> {
+    library::spawn_scan(&core);
+    Ok(())
+}
+
+/// 在系统文件管理器中打开文件夹
+pub async fn open_folder(path: String) -> Result<(), String> {
+    let p = std::path::PathBuf::from(&path);
+    if !p.exists() {
+        let _ = std::fs::create_dir_all(&p);
+    }
+    if !p.is_dir() {
+        return Err("该路径不是文件夹".into());
+    }
+    #[cfg(windows)]
+    // explorer 已打开该目录时聚焦，否则新开窗口
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(target_os = "linux")]
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        cmd.arg(&path).spawn().map_err(|e| {
+            format!("打开文件管理器失败: {e}")
+        })?;
+        return Ok(());
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    Err("当前平台不支持".into())
+}
+#[derive(serde::Serialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DropResult {
+    pub folders_added: u32,
+    pub tracks_added: Vec<crate::models::TrackMeta>,
+}
+
+/// 拖拽导入：文件夹加入媒体库，音频文件直接入库
+pub async fn drop_paths(core: &std::sync::Arc<AppCore>, paths: Vec<String>) -> Result<DropResult, String> {
+    let task_app = core.clone();
+    crate::api::blocking(move || drop_paths_task(&task_app, paths)).await
+}
+
+/// 同步任务体：parse_track 会解码内嵌封面（大图可达数十 MB），多文件拖拽明显耗时
+fn drop_paths_task(core: &std::sync::Arc<AppCore>, paths: Vec<String>) -> Result<DropResult, String> {
+    let mut folders_added = 0u32;
+    let mut tracks_added = Vec::new();
+    let mut need_scan = false;
+    for p in paths {
+        let pb = std::path::PathBuf::from(&p);
+        if !pb.exists() {
+            continue;
+        }
+        if pb.is_dir() {
+            let norm = library::norm_path(&pb);
+            let conn = core.db.lock();
+            if let Ok((_, added)) = db::add_folder(&conn, &norm) {
+                if added {
+                    folders_added += 1;
+                    need_scan = true;
+                }
+            }
+        } else if library::is_audio(&pb) {
+            let app_data = core.app_data.clone();
+            if let Some(t) = library::parse_track(&pb, &app_data) {
+                let conn = core.db.lock();
+                db::upsert_track(&conn, &t);
+                if let Some(meta) = db::get_track_by_path(&conn, &t.path) {
+                    tracks_added.push(meta);
+                }
+            }
+        }
+    }
+    if need_scan {
+        library::spawn_scan(core);
+    }
+    Ok(DropResult {
+        folders_added,
+        tracks_added,
+    })
+}
+// ---------- 喜欢 / 统计 ----------
+pub async fn like_track(core: &std::sync::Arc<AppCore>, id: i64, liked: bool) -> Result<(), String> {
+    let conn = core.db.lock();
+    db::like_track(&conn, id, liked);
+    Ok(())
+}
+
+/// 批量喜欢/取消喜欢（多选场景）：单事务提交
+pub async fn like_tracks(
+    core: &std::sync::Arc<AppCore>,
+    ids: Vec<i64>,
+    liked: bool,
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let conn = core.db.lock();
+    match conn.unchecked_transaction() {
+        Ok(tx) => {
+            for id in &ids {
+                db::like_track(&tx, *id, liked);
+            }
+            let _ = tx.commit();
+        }
+        Err(_) => {
+            for id in &ids {
+                db::like_track(&conn, *id, liked);
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------- 删除曲目 ----------
+pub async fn delete_track(
+    core: &std::sync::Arc<AppCore>,
+    id: i64,
+) -> Result<(), String> {
+    delete_tracks(core, vec![id]).await.map(|_| ())
+}
+pub async fn delete_tracks(
+    core: &std::sync::Arc<AppCore>,
+    ids: Vec<i64>,
+) -> Result<Vec<i64>, String> {
+    let _ = core;
+    let task_app = core.clone();
+    crate::api::blocking(move || delete_tracks_task(&task_app, ids)).await
+}
+
+fn delete_tracks_task(core: &std::sync::Arc<AppCore>, ids: Vec<i64>) -> Result<Vec<i64>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let engine = core.engine.clone();
+
+    // 如果正在播放其中某首，先停止播放释放文件句柄
+    let current_id =
+        engine.current.read().as_ref().and_then(
+            |info| {
+                if info.kind == "track" {
+                    info.id
+                } else {
+                    None
+                }
+            },
+        );
+    if let Some(cid) = current_id {
+        if ids.contains(&cid) {
+            engine.stop();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+    }
+
+    let mut successful_ids = Vec::with_capacity(ids.len());
+    let mut candidate_covers = std::collections::HashSet::new();
+    let mut last_err = None;
+
+    for id in &ids {
+        let meta = {
+            let conn = core.db.lock();
+            db::get_track(&conn, *id)
+        };
+        let Some(t) = meta else {
+            continue;
+        };
+
+        let pb = std::path::PathBuf::from(&t.path);
+        if pb.exists() {
+            // Windows 清理只读属性（Unix 下删除仅看父目录权限，set_readonly(false) 会把文件改成 0o666）
+            #[cfg(windows)]
+            if let Ok(m) = std::fs::metadata(&pb) {
+                let mut perms = m.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&pb, perms);
+                }
+            }
+            if let Err(e) = std::fs::remove_file(&pb) {
+                last_err = Some(format!("删除文件失败 ({}): {e}", t.path));
+                continue;
+            }
+            let lrc = pb.with_extension("lrc");
+            if lrc.exists() {
+                let _ = std::fs::remove_file(lrc);
+            }
+        }
+
+        if !t.cover.is_empty() {
+            candidate_covers.insert(t.cover);
+        }
+
+        successful_ids.push(*id);
+    }
+
+    if successful_ids.is_empty() && last_err.is_some() {
+        return Err(last_err.unwrap());
+    }
+
+    if !successful_ids.is_empty() {
+        let unreferenced_covers: Vec<String> = {
+            let conn = core.db.lock();
+            db::delete_tracks(&conn, &successful_ids);
+            // 内容哈希去重后同专辑多首曲目共享同一封面路径：仅当库内再无任何曲目引用该封面时才删除磁盘图片
+            candidate_covers
+                .into_iter()
+                .filter(|c| !db::is_cover_referenced(&conn, c))
+                .collect()
+        };
+        let covers_dir = core.app_data.join("covers");
+        for cover_str in unreferenced_covers {
+            let cov = std::path::PathBuf::from(&cover_str);
+            let is_cache = if let (Ok(p1), Ok(p2)) = (cov.canonicalize(), covers_dir.canonicalize())
+            {
+                p1.starts_with(p2)
+            } else {
+                cov.starts_with(&covers_dir)
+            };
+            if is_cache && cov.exists() {
+                let _ = std::fs::remove_file(&cov);
+                if let (Some(stem), Some(ext)) = (
+                    cov.file_stem().and_then(|s| s.to_str()),
+                    cov.extension().and_then(|e| e.to_str()),
+                ) {
+                    let small = cov.with_file_name(format!("{stem}_s.{ext}"));
+                    let _ = std::fs::remove_file(small);
+                }
+            }
+        }
+    }
+
+    Ok(successful_ids)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTrackTagsReq {
+    pub id: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub track_no: i64,
+    pub year: i64,
+}
+
+/// 编辑本地音频文件内嵌标签（ID3 / VorbisComment / MP4 atoms）并同步刷新 SQLite 元数据。
+pub async fn update_track_tags(
+    core: &std::sync::Arc<AppCore>,
+    req: UpdateTrackTagsReq,
+) -> Result<TrackMeta, String> {
+    let task_app = core.clone();
+    crate::api::blocking(move || update_track_tags_task(&task_app, req)).await
+}
+
+fn update_track_tags_task(core: &std::sync::Arc<AppCore>, req: UpdateTrackTagsReq) -> Result<TrackMeta, String> {
+    use lofty::config::WriteOptions;
+    use lofty::prelude::*;
+    use lofty::probe::Probe;
+    use lofty::tag::Tag;
+
+    let existing = {
+        let conn = core.db.lock();
+        db::get_track(&conn, req.id)
+    }
+    .ok_or_else(|| "曲目不存在".to_string())?;
+
+    let path = std::path::PathBuf::from(&existing.path);
+    if !path.is_file() {
+        return Err("本地音频文件不存在".into());
+    }
+
+    let title = req.title.trim().to_string();
+    if title.is_empty() {
+        return Err("歌曲标题不能为空".into());
+    }
+    let artist = req.artist.trim().to_string();
+    let album = req.album.trim().to_string();
+    let album_artist = req.album_artist.trim().to_string();
+    let track_no = req.track_no.max(0);
+    let year = req.year.max(0);
+
+    let mut tagged_file = Probe::open(&path)
+        .and_then(|p| p.read())
+        .map_err(|e| {
+            format!("读取音频标签失败（格式可能不支持写入）：{e}")
+        })?;
+
+    let primary_type = tagged_file.primary_tag_type();
+    if tagged_file.primary_tag().is_none() && tagged_file.first_tag().is_none() {
+        tagged_file.insert_tag(Tag::new(primary_type));
+    }
+    let tag = if tagged_file.primary_tag().is_some() {
+        tagged_file.primary_tag_mut()
+    } else {
+        tagged_file.first_tag_mut()
+    }
+    .ok_or_else(|| {
+            "该音频容器不支持标签写入"
+                .to_string()
+        })?;
+
+    tag.set_title(title.clone());
+    if artist.is_empty() {
+        tag.remove_artist();
+    } else {
+        tag.set_artist(artist.clone());
+    }
+    if album.is_empty() {
+        tag.remove_album();
+    } else {
+        tag.set_album(album.clone());
+    }
+    if album_artist.is_empty() {
+        tag.remove_key(&ItemKey::AlbumArtist);
+    } else {
+        tag.insert_text(ItemKey::AlbumArtist, album_artist.clone());
+    }
+    if track_no > 0 {
+        tag.set_track(track_no as u32);
+    } else {
+        tag.remove_track();
+    }
+    if year > 0 {
+        tag.set_year(year as u32);
+    } else {
+        tag.remove_year();
+    }
+
+    tag.save_to_path(&path, WriteOptions::default()).map_err(|e| {
+        format!("写入音频标签失败（若该曲目正在播放请先暂停或切歌后重试）：{e}")
+    })?;
+
+    let (size, mtime) = match std::fs::metadata(&path) {
+        Ok(m) => {
+            let sz = m.len() as i64;
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(existing.mtime);
+            (sz, mt)
+        }
+        Err(_) => (existing.size, existing.mtime),
+    };
+
+    let updated = {
+        let conn = core.db.lock();
+        db::update_track_tags(
+            &conn,
+            req.id,
+            &title,
+            &artist,
+            &album,
+            &album_artist,
+            track_no,
+            year,
+            size,
+            mtime,
+        )
+    }
+    .ok_or_else(|| "更新数据库元数据失败".to_string())?;
+
+    core
+        .library_rev
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(updated)
+}

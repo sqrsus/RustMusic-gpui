@@ -1,0 +1,5 @@
+[env]
+# Precompiled GPUI D3D11 shaders (generated with Windows SDK fxc.exe from
+# gpui_renderer_d3d11's shaders.hlsl). Required when cross-compiling with
+# x86_64-pc-windows-gnu from Linux/WSL, which has no fxc.exe.
+GPUI_SHADERS_DIR = { value = "crates/rgmusic-app/shaders", relative = true }

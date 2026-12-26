@@ -1,0 +1,135 @@
+name: Release
+
+# 打 tag（v0.6.0 之类）时在云端用 Cargo 构建 Windows x64 GPUI 安装包并上传草稿 Release。
+# 签名私钥（installer/signing.key）始终离线保管，草稿中的安装包须在本机补签 .sig
+# 并核对无误后再转正发布；Linux / macOS 打包留待 P8 独立阶段。
+# 手动触发（workflow_dispatch）只构建、保留 artifact，不碰 Release。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    outputs:
+      notes_file: ${{ steps.notes.outputs.file }}
+      exists: ${{ steps.guard.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # 手动重跑已发布的 tag 时不要回退成草稿：已有正式 Release 就整条流水线跳过
+      - id: guard
+        name: 检查 Release 是否已正式发布
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          published=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft --jq '.isDraft' 2>/dev/null || echo "missing")
+          if [ "$published" = "false" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "该 tag 已有正式 Release，跳过本次构建"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: notes
+        name: 查找该版本的发布说明
+        run: |
+          f="installer/release-notes-${GITHUB_REF_NAME}.md"
+          if [ -f "$f" ]; then
+            echo "file=$f" >> "$GITHUB_OUTPUT"
+          else
+            echo "file=" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 始终保持草稿状态：等本机用离线私钥补签 .sig 后，由维护者核对无误再转正发布
+      - name: 创建草稿 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES_FILE: ${{ steps.notes.outputs.file }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release 已存在，跳过创建"
+            exit 0
+          fi
+          if [ -n "$NOTES_FILE" ]; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --title "RGmusic $GITHUB_REF_NAME" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --title "RGmusic $GITHUB_REF_NAME" --generate-notes
+          fi
+
+  build-windows:
+    needs: prepare
+    # prepare 被跳过时（手动触发）也照常构建；已有正式 Release 时跳过
+    if: |
+      always() &&
+      needs.prepare.outputs.exists != 'true' &&
+      (needs.prepare.result == 'success' || github.event_name == 'workflow_dispatch')
+    name: build (windows-x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Cargo 发布构建
+        run: cargo build -p rgmusic-app --release --locked
+
+      - name: Inno Setup 打包
+        shell: pwsh
+        run: |
+          $toml = Get-Content Cargo.toml -Raw -Encoding UTF8
+          if ($toml -notmatch '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') {
+            throw "无法从 Cargo.toml 解析 workspace 版本号"
+          }
+          $version = $Matches[1]
+          $iscc = @(
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "未找到 Inno Setup 6 编译器" }
+          & $iscc installer\RGmusic.iss "/DMyAppVersion=$version"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC 打包失败" }
+
+      - name: 收集产物
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $setup = Get-ChildItem installer\output\*.exe |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $setup) { throw "未找到 Inno Setup 输出" }
+          Copy-Item $setup.FullName (Join-Path "dist-release" $setup.Name)
+          Get-ChildItem dist-release | Select-Object Name, Length
+
+      - name: 上传到草稿 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "注意：CI 产物未签名，转正发布前须在本机用 installer/signing.key 补签 .sig"
+          gh release upload "$GITHUB_REF_NAME" dist-release/* \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: 保留构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: rgmusic-windows-x64
+          path: dist-release/*
+          if-no-files-found: error
