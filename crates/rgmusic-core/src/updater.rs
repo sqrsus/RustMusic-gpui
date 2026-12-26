@@ -565,22 +565,23 @@ pub fn download(
 #[cfg(windows)]
 const UPDATE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
-Start-Sleep -Seconds 2
 $setup = $env:RGMUSIC_INSTALLER
 $dir = $env:RGMUSIC_APP_DIR
 $exe = $env:RGMUSIC_APP_EXE
-$actualHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
-if (-not $actualHash -or $actualHash -ne $env:RGMUSIC_INSTALLER_HASH) {
+try {
+    Start-Sleep -Seconds 2
+    $actualHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
+    if ($actualHash -and $actualHash -eq $env:RGMUSIC_INSTALLER_HASH) {
+        if ($dir.EndsWith('\')) { $dir += '.' }
+        Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES',('/DIR="' + $dir + '"')) -Wait
+    }
+} finally {
+    Start-Sleep -Milliseconds 500
+    Start-Process -FilePath $exe
+    Start-Sleep -Seconds 2
+    Remove-Item -LiteralPath $setup -Force
     Remove-Item -LiteralPath $PSCommandPath -Force
-    exit 1
 }
-if ($dir.EndsWith('\')) { $dir += '.' }
-Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES',('/DIR="' + $dir + '"')) -Wait
-Start-Sleep -Milliseconds 500
-Start-Process -FilePath $exe
-Start-Sleep -Seconds 2
-Remove-Item -LiteralPath $setup -Force
-Remove-Item -LiteralPath $PSCommandPath -Force
 "#;
 
 /// 安装并重启：
@@ -603,8 +604,14 @@ pub fn install_and_restart(setup: &Path) -> Result<(), String> {
 
     let setup_norm = crate::fs_util::norm_path(&verified_setup);
     let script = UPDATE_SCRIPT;
-    let script_path =
-        std::env::temp_dir().join(format!("rgmusic-update-{}.ps1", std::process::id()));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let script_path = std::env::temp_dir().join(format!(
+        "rgmusic-update-{}-{nonce}.ps1",
+        std::process::id()
+    ));
     std::fs::write(&script_path, format!("\u{feff}{script}")).map_err(|e| {
         format!("写入更新脚本失败：{e}")
     })?;

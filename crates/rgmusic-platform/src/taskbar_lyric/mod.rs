@@ -211,7 +211,7 @@ fn run() {
         let hinstance = match GetModuleHandleW(None) {
             Ok(h) => h.into(),
             Err(e) => {
-                eprintln!("[taskbar-lyric] GetModuleHandleW 失败: {e}");
+                log::error!("[taskbar-lyric] GetModuleHandleW 失败: {e}");
                 return;
             }
         };
@@ -224,7 +224,7 @@ fn run() {
             ..Default::default()
         };
         if RegisterClassExW(&wc_ctl) == 0 {
-            eprintln!("[taskbar-lyric] 注册控制窗口类失败");
+            log::error!("[taskbar-lyric] 注册控制窗口类失败");
             return;
         }
         let ctl = match CreateWindowExW(
@@ -243,7 +243,7 @@ fn run() {
         ) {
             Ok(h) => h,
             Err(e) => {
-                eprintln!("[taskbar-lyric] 创建控制窗口失败: {e}");
+                log::error!("[taskbar-lyric] 创建控制窗口失败: {e}");
                 return;
             }
         };
@@ -261,7 +261,7 @@ fn run() {
             ..Default::default()
         };
         if RegisterClassExW(&wc) == 0 {
-            eprintln!("[taskbar-lyric] 注册歌词窗口类失败");
+            log::error!("[taskbar-lyric] 注册歌词窗口类失败");
             return;
         }
 
@@ -452,7 +452,7 @@ unsafe fn ensure_lyric_window(tray: HWND) -> Option<HWND> {
     )
     .ok()?;
     if SetParent(hwnd, Some(tray)).is_err() {
-        eprintln!("[taskbar-lyric] SetParent 嵌入任务栏失败");
+        log::error!("[taskbar-lyric] SetParent 嵌入任务栏失败");
         let _ = DestroyWindow(hwnd);
         return None;
     }

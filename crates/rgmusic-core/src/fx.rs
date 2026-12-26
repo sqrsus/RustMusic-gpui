@@ -1,7 +1,7 @@
 //! 皮肤音频律动：EqSource 输出分接 → 无锁环形缓冲 → 分析线程
 //! （Hann 窗 + 手写 radix-2 FFT，零新依赖）→ 36 个对数频段 + 低频
-//! 节拍检测 → `fx://spectrum` 事件（~30Hz）。前端消费方是皮肤律动层
-//! components/AudioFxLayer.tsx。
+//! 节拍检测 → `fx://spectrum` 最新快照（~30Hz，仅更新 latest，不向订阅者扇出）。
+//! UI 在 tick 中按帧读取快照，避免高频事件堆积。
 //!
 //! 分接点选在 EqSource：共享（rodio sink）与 WASAPI 独占两条播放链
 //! 唯一的汇合处，推入的是 EQ 后、按帧声道平均的单声道样本——分析
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::events::{EventBus, EventTarget};
+use crate::events::EventBus;
 
 /// 频段数（与黑胶皮肤频谱柱一一对应）
 pub const BANDS: usize = 36;
@@ -281,8 +281,7 @@ fn emit(
     if suspended.load(Ordering::Relaxed) {
         return;
     }
-    let _ = events.emit_to_json(
-        EventTarget::Main,
+    events.publish_latest(
         "fx://spectrum",
         serde_json::json!({
             "bands": bands.as_slice(),

@@ -85,6 +85,22 @@ fn request_zone_measure(tray: HWND, tray_r: &RECT) {
 
 /// 后台测量线程：UIA 遍历任务栏树（可耗时数秒），结果写入缓存并唤醒渲染
 unsafe fn measure_zone_worker(tray: HWND, tray_r: RECT) {
+    if !IsWindow(Some(tray)).as_bool() {
+        ZONE_WORKER_BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
+    let mut current = RECT::default();
+    if GetWindowRect(tray, &mut current).is_err()
+        || current.left != tray_r.left
+        || current.top != tray_r.top
+        || current.right != tray_r.right
+        || current.bottom != tray_r.bottom
+    {
+        // The taskbar was recreated or resized before the worker started;
+        // drop the stale measurement instead of touching a recycled HWND.
+        ZONE_WORKER_BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
     let t0 = Instant::now();
     let zone = measure_zone_uia(tray, &tray_r);
     let elapsed = t0.elapsed();
@@ -97,7 +113,7 @@ unsafe fn measure_zone_worker(tray: HWND, tray_r: RECT) {
         ),
     );
     ZONE_WORKER_BUSY.store(false, Ordering::SeqCst);
-    eprintln!(
+    log::debug!(
         "[taskbar-lyric] 副屏时钟区测量 {:?} → {:?}",
         elapsed,
         zone.map(|z| z.to_string()).unwrap_or_else(|| "失败".into())

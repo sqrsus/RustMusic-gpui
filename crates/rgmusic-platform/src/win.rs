@@ -101,8 +101,9 @@ pub fn set_lyrics_click_through(hwnd: isize, click_through: bool) {
         } else {
             ex &= !(WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0);
         }
-        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
-        let _ = before;
+        if ex != before {
+            let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
+        }
     }
 }
 
@@ -121,3 +122,41 @@ pub fn show_window(hwnd: isize, show: bool) {
 
 #[cfg(not(windows))]
 pub fn show_window(_hwnd: isize, _show: bool) {}
+
+/// Restore, show and focus a window by HWND.
+#[cfg(windows)]
+pub fn restore_window(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
+    };
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        let cmd = if IsIconic(hwnd).as_bool() {
+            SW_RESTORE
+        } else {
+            SW_SHOWNORMAL
+        };
+        let _ = ShowWindow(hwnd, cmd);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restore_window(_hwnd: isize) {}
+
+/// Find a top-level window by its title.
+#[cfg(windows)]
+pub fn find_window_by_title(title: &str) -> isize {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { FindWindowW(None, PCWSTR(wide.as_ptr())) }
+        .map(|hwnd| hwnd.0 as isize)
+        .unwrap_or(0)
+}
+
+#[cfg(not(windows))]
+pub fn find_window_by_title(_title: &str) -> isize {
+    0
+}

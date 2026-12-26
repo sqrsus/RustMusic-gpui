@@ -9,6 +9,7 @@ description = "RGmusic core: UI-agnostic player, library, providers and services
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+log = "0.4"
 rodio = { version = "0.22", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-aac", "symphonia-isomp4", "symphonia-vorbis", "symphonia-wav", "symphonia-pcm", "flac"] }
 lofty = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -31,13 +32,12 @@ num-bigint = "0.4"
 rand = "0.8"
 keyring = { version = "~3.6", default-features = false }
 qrcode = { version = "0.14", default-features = false, features = ["image"] }
-filetime = "0.2"
 encoding_rs = "0.8"
 ed25519-dalek = "2"
 async-channel = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-numerics = "0.2"
 wasapi = "0.28"
 keyring = { version = "~3.6", default-features = false, features = ["windows-native"] }

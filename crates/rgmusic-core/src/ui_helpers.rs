@@ -44,11 +44,6 @@ pub fn virtual_rows(
     children
 }
 
-#[derive(Debug, Clone)]
-struct CoverEntry {
-    url: String,
-}
-
 /// Small deterministic model of the remote-cover request cache.
 ///
 /// Mirrors the invariants of `src/utils/coverCache.ts`: in-flight dedupe,

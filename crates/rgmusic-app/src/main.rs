@@ -26,19 +26,64 @@ use gpui_platform::application;
 
 use core_service::CoreService;
 use main_window::{MainWindow, PlatformHandles};
+
+fn window_hwnd(window: &gpui::Window) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            if let RawWindowHandle::Win32(win) = handle.as_raw() {
+                return win.hwnd.get() as isize;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    0
+}
 use rgmusic_platform::hotkeys::HotkeyService;
 use rgmusic_platform::media;
 use rgmusic_platform::tray::TrayService;
 use theme::Theme;
 
+const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+fn log_dir() -> std::path::PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return std::path::PathBuf::from(local).join("RGmusic").join("logs");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return std::path::PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("rgmusic")
+            .join("logs");
+    }
+    std::env::temp_dir().join("rgmusic-logs")
+}
+
 fn setup_logging() -> std::path::PathBuf {
-    let path = std::env::temp_dir().join("rgmusic-gpui.log");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&path)
-        .ok();
+    let dir = log_dir();
+    let mut path = dir.join("rgmusic-gpui.log");
+    let mut file = None;
+    if std::fs::create_dir_all(&dir).is_ok() {
+        if std::fs::metadata(&path).map(|m| m.len() > LOG_MAX_BYTES).unwrap_or(false) {
+            let _ = std::fs::rename(&path, dir.join("rgmusic-gpui.log.old"));
+        }
+        file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+    }
+    if file.is_none() {
+        path = std::env::temp_dir().join("rgmusic-gpui.log");
+        file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+    }
     let mut builder = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info"),
     );
@@ -60,13 +105,43 @@ fn setup_logging() -> std::path::PathBuf {
     path
 }
 
+fn show_fatal_error(message: &str) {
+    log::error!("{message}");
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let text: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+        let title: Vec<u16> = "RGmusic".encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                PCWSTR(text.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("{message}");
+}
+
 fn main() {
-    let _log_path = setup_logging();
+    let log_path = setup_logging();
     log::info!("[boot] start");
-    let _instance = match rgmusic_platform::single_instance::acquire() {
-        Some(guard) => guard,
-        None => return,
-    };
+    let _instance =
+        match rgmusic_platform::single_instance::acquire() {
+            rgmusic_platform::single_instance::AcquireOutcome::Acquired(guard) => Some(guard),
+            rgmusic_platform::single_instance::AcquireOutcome::AlreadyRunning => {
+                log::info!("[boot] another instance is running; activating existing window");
+                rgmusic_platform::single_instance::activate_existing();
+                return;
+            }
+            rgmusic_platform::single_instance::AcquireOutcome::Failed(err) => {
+                log::warn!("[single-instance] {err}; continuing without instance guard");
+                None
+            }
+        };
 
     log::info!("[boot] instance ok");
     let (tray_tx, tray_rx) = unbounded();
@@ -123,8 +198,12 @@ fn main() {
                 Some(service)
             }
             Err(err) => {
-                log::warn!("[core] init failed, falling back to demo: {err}");
-                None
+                log::error!("[core] init failed: {err}");
+                show_fatal_error(&format!(
+                    "RGmusic 初始化失败：\n{err}\n\n日志：{}",
+                    log_path.display()
+                ));
+                return;
             }
         }
     };
@@ -170,8 +249,8 @@ fn main() {
                 log::info!("[boot] building window");
                 #[cfg(windows)]
                 {
-                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    if let Ok(handle) = window.window_handle() {
+                    use raw_window_handle::RawWindowHandle;
+                    if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) {
                         if let RawWindowHandle::Win32(win) = handle.as_raw() {
                             rgmusic_platform::win::apply_rounded_corners(
                                 win.hwnd.get() as isize,
@@ -181,18 +260,18 @@ fn main() {
                     }
                 }
                 let h = handles.take();
-                let mut hwnd = 0isize;
-                #[cfg(windows)]
-                {
-                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    if let Ok(handle) = window.window_handle() {
-                        if let RawWindowHandle::Win32(win) = handle.as_raw() {
-                            hwnd = win.hwnd.get() as isize;
-                        }
-                    }
-                }
+                let hwnd = window_hwnd(window);
                 let _ = h.hwnd_tx.send_blocking(hwnd);
                 let view = cx.new(|cx| MainWindow::new(window, cx, theme, h));
+                let close_view = view.clone();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let allow = close_view
+                        .update(cx, |this, cx| this.on_window_close_requested(window, cx));
+                    if allow {
+                        cx.quit();
+                    }
+                    allow
+                });
                 if geometry.maximized {
                     window.zoom_window();
                 }

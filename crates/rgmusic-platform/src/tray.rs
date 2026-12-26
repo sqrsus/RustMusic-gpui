@@ -108,7 +108,10 @@ impl TrayService {
         }))
     }
 
-    pub fn set_playing_label(&self, _playing: bool) {}
+    pub fn set_playing_label(&self, playing: bool) {
+        self._toggle
+            .set_text(if playing { "暂停" } else { "播放 / 暂停" });
+    }
 
     pub fn set_tooltip(&self, text: &str) {
         let _ = self._tray.set_tooltip(Some(text));

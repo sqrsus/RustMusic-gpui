@@ -98,9 +98,9 @@ pub fn migrate_legacy(conn: &rusqlite::Connection) {
         }
         if set(key, &legacy).is_ok() {
             let _ = db::set_setting(conn, key, "");
-            eprintln!("[credentials] {key} 已迁移至系统凭据管理器");
+            log::info!("[credentials] {key} 已迁移至系统凭据管理器");
         } else {
-            eprintln!("[credentials] {key} 迁移失败（凭据管理器不可用），保留明文待下次重试");
+            log::warn!("[credentials] {key} 迁移失败（凭据管理器不可用），保留明文待下次重试");
         }
     }
     // 兼容迁移：旧版本曾把微信续期凭证 wxrefresh_token 明文存于 settings 表，
@@ -122,7 +122,7 @@ pub fn migrate_legacy(conn: &rusqlite::Connection) {
             });
             if set("qq_session", &seeded.to_string()).is_ok() {
                 let _ = db::set_setting(conn, "qq_wx_refresh_token", "");
-                eprintln!("[credentials] qq_wx_refresh_token 已迁入系统凭据管理器 qq_session");
+                log::info!("[credentials] qq_wx_refresh_token 已迁入系统凭据管理器 qq_session");
             }
         } else {
             let _ = db::set_setting(conn, "qq_wx_refresh_token", "");

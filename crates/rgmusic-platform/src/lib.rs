@@ -40,14 +40,18 @@ impl Host for DesktopHost {
         self.inner.app_version()
     }
 
+    // Window lifecycle hooks below are driven directly by the GPUI app
+    // (`MainWindow` / `win.rs`) rather than through the core API. Core API
+    // callers get explicit errors instead of a silent Ok(()) that would falsely
+    // suggest a window changed state.
     fn enter_mini_mode(&self) -> Result<(), String> {
-        self.inner.enter_mini_mode()
+        Err("mini mode is driven by the GPUI main window".into())
     }
     fn exit_mini_mode(&self) -> Result<(), String> {
-        self.inner.exit_mini_mode()
+        Err("mini mode is driven by the GPUI main window".into())
     }
-    fn set_fullscreen(&self, fullscreen: bool) -> Result<(), String> {
-        self.inner.set_fullscreen(fullscreen)
+    fn set_fullscreen(&self, _fullscreen: bool) -> Result<(), String> {
+        Err("fullscreen is driven by the GPUI main window".into())
     }
     fn trim_memory(&self) {
         self.inner.trim_memory()
@@ -56,45 +60,51 @@ impl Host for DesktopHost {
         self.inner.main_paint_ready()
     }
     fn is_main_hidden(&self) -> bool {
-        self.inner.is_main_hidden()
+        // Tray hide/show state lives in the GPUI window; no shared state exists
+        // in this adapter yet.
+        false
     }
     fn drain_wake_events(&self) -> Vec<(String, serde_json::Value)> {
         self.inner.drain_wake_events()
     }
     fn refresh_tray_labels(&self) {
+        // The app updates the tray directly via `TrayService`.
         self.inner.refresh_tray_labels()
     }
 
     fn global_hotkeys_get(&self) -> rgmusic_core::host::GlobalHotkeysStatus {
+        // System hotkeys are registered at startup by `rgmusic_platform::hotkeys`
+        // (default bindings). Rebinding through the core API is not wired into
+        // the GPUI shell yet, so report unsupported rather than pretending.
         self.inner.global_hotkeys_get()
     }
     fn global_hotkeys_set(
         &self,
-        config: rgmusic_core::host::GlobalHotkeysConfig,
+        _config: rgmusic_core::host::GlobalHotkeysConfig,
     ) -> Result<rgmusic_core::host::GlobalHotkeysStatus, String> {
-        self.inner.global_hotkeys_set(config)
+        Err("global hotkey rebinding is not wired into the GPUI app yet".into())
     }
 
     fn desktop_lyrics_open(&self) -> Result<(), String> {
-        self.inner.desktop_lyrics_open()
+        Err("desktop lyrics are a GPUI window managed by the app".into())
     }
     fn desktop_lyrics_close(&self) -> Result<(), String> {
-        self.inner.desktop_lyrics_close()
+        Err("desktop lyrics are a GPUI window managed by the app".into())
     }
     fn desktop_lyrics_unlock(&self) -> Result<(), String> {
-        self.inner.desktop_lyrics_unlock()
+        Err("desktop lyrics are a GPUI window managed by the app".into())
     }
     fn desktop_lyrics_is_open(&self) -> bool {
-        self.inner.desktop_lyrics_is_open()
+        false
     }
-    fn desktop_lyrics_media_control(&self, action: &str) -> Result<(), String> {
-        self.inner.desktop_lyrics_media_control(action)
+    fn desktop_lyrics_media_control(&self, _action: &str) -> Result<(), String> {
+        Err("desktop lyrics media controls are handled by the GPUI main window".into())
     }
-    fn menubar_lyrics_write(&self, line: &str, color: Option<&str>) -> Result<(), String> {
-        self.inner.menubar_lyrics_write(line, color)
+    fn menubar_lyrics_write(&self, _line: &str, _color: Option<&str>) -> Result<(), String> {
+        Err("menubar lyrics are not implemented on this platform".into())
     }
     fn menubar_extension_install(&self) -> Result<String, String> {
-        self.inner.menubar_extension_install()
+        Err("menubar lyrics extension is not implemented on this platform".into())
     }
 
     fn taskbar_lyrics_push_line(&self, line: String, color: Option<String>) {
@@ -122,10 +132,10 @@ impl Host for DesktopHost {
                 .map(|d| rgmusic_core::host::DisplayInfo {
                     id: d.id,
                     name: d.name,
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
+                    x: d.x,
+                    y: d.y,
+                    width: d.width,
+                    height: d.height,
                 })
                 .collect())
         }

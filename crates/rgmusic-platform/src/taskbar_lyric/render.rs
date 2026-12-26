@@ -1,5 +1,7 @@
 //! 任务栏歌词：DirectWrite/Direct2D 渲染与托盘锚定定位。
 
+use std::cell::RefCell;
+
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -40,17 +42,18 @@ struct RenderCtx {
     brush_color: u32,
 }
 
-// COM 指针仅在渲染线程触碰
-unsafe impl Send for RenderCtx {}
-
-static CTX: Mutex<Option<RenderCtx>> = Mutex::new(None);
+// COM pointers are owned by the render thread only; `thread_local!` keeps
+// them thread-local without an `unsafe impl Send` shared across threads.
+thread_local! {
+    static CTX: RefCell<Option<RenderCtx>> = const { RefCell::new(None) };
+}
 
 /// 初始化渲染上下文（mod 的 run 阶段调用）
 pub(super) fn init() {
     unsafe {
         match init_ctx() {
-            Ok(ctx) => *CTX.lock() = Some(ctx),
-            Err(e) => eprintln!("[taskbar-lyric] 渲染上下文初始化失败: {e}"),
+            Ok(ctx) => CTX.with(|cell| *cell.borrow_mut() = Some(ctx)),
+            Err(e) => log::error!("[taskbar-lyric] 渲染上下文初始化失败: {e}"),
         }
     }
 }
@@ -117,11 +120,12 @@ pub(super) fn forget_hwnd(hwnd: isize) {
 /// 新版 Win11 副屏右缘是镜像的系统时钟，改为紧跟应用图标区（WorkerW）右侧。
 /// 竖排任务栏：停靠侧对侧、底部对齐
 pub(super) unsafe fn render_line(hwnd: HWND, tray: HWND, text: &str, color: COLORREF) {
-    let mut guard = CTX.lock();
+    CTX.with(|cell| {
+    let mut guard = cell.borrow_mut();
     static WARNED: AtomicBool = AtomicBool::new(false);
     let Some(ctx) = guard.as_mut() else {
         if !WARNED.swap(true, Ordering::Relaxed) {
-            eprintln!("[taskbar-lyric] 渲染上下文未就绪，歌词不可用");
+            log::warn!("[taskbar-lyric] 渲染上下文未就绪，歌词不可用");
         }
         return;
     };
@@ -204,7 +208,7 @@ pub(super) unsafe fn render_line(hwnd: HWND, tray: HWND, text: &str, color: COLO
     };
     rt.DrawTextLayout(origin, &layout, &brush_base, D2D1_DRAW_TEXT_OPTIONS_NONE);
     if let Err(e) = rt.EndDraw(None, None) {
-        eprintln!("[taskbar-lyric] D2D 绘制失败，丢弃缓存以便下次重建: {e}");
+        log::error!("[taskbar-lyric] D2D 绘制失败，丢弃缓存以便下次重建: {e}");
         ctx.rt = None;
         ctx.brush = None;
         return;
@@ -233,7 +237,7 @@ pub(super) unsafe fn render_line(hwnd: HWND, tray: HWND, text: &str, color: COLO
     );
     let _ = ReleaseDC(Some(tray), screen_dc);
     if let Err(e) = res {
-        eprintln!("[taskbar-lyric] UpdateLayeredWindow 失败: {e}");
+        log::error!("[taskbar-lyric] UpdateLayeredWindow 失败: {e}");
         return;
     }
     let _ = ShowWindow(hwnd, SHOW_WINDOW_CMD(SW_SHOWNOACTIVATE.0));
@@ -249,6 +253,7 @@ pub(super) unsafe fn render_line(hwnd: HWND, tray: HWND, text: &str, color: COLO
             text: text.to_string(),
         },
     );
+    });
 }
 
 /// 读取锚定参考边界（纯轻量 Win32 坐标查询，置于排版前以支持零成本脏检查）
@@ -383,7 +388,7 @@ unsafe fn ensure_rt(ctx: &mut RenderCtx, dc: HDC, w: i32, h: i32) -> Option<ID2D
                 ctx.rt = Some(rt);
             }
             Err(e) => {
-                eprintln!("[taskbar-lyric] 创建 D2D 渲染目标失败: {e}");
+                log::error!("[taskbar-lyric] 创建 D2D 渲染目标失败: {e}");
                 return None;
             }
         }
@@ -418,7 +423,7 @@ unsafe fn ensure_brush(
                 return Some(b);
             }
             Err(e) => {
-                eprintln!("[taskbar-lyric] 创建画刷失败: {e}");
+                log::error!("[taskbar-lyric] 创建画刷失败: {e}");
                 return None;
             }
         }
@@ -557,7 +562,7 @@ impl FrameBuf {
         let bmp = match CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("[taskbar-lyric] CreateDIBSection 失败: {e}");
+                log::error!("[taskbar-lyric] CreateDIBSection 失败: {e}");
                 let _ = DeleteDC(dc);
                 return None;
             }

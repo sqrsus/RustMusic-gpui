@@ -14,6 +14,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::core_service::data_dir;
 
+fn window_hwnd(window: &Window) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            if let RawWindowHandle::Win32(win) = handle.as_raw() {
+                return win.hwnd.get() as isize;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricsGeometry {
     pub x: f32,
@@ -142,15 +157,9 @@ impl DesktopLyricsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        let mut hwnd = 0isize;
+        let hwnd = window_hwnd(window);
         #[cfg(windows)]
         {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(handle) = window.window_handle() {
-                if let RawWindowHandle::Win32(win) = handle.as_raw() {
-                    hwnd = win.hwnd.get() as isize;
-                }
-            }
             if hwnd != 0 {
                 rgmusic_platform::win::configure_lyrics_window(hwnd, shared.locked());
             }
@@ -235,6 +244,7 @@ impl Render for DesktopLyricsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locked = self.locked;
         let font = self.font_size as f32;
+        #[cfg(windows)]
         let hwnd = self.shared.hwnd();
         let controls = div()
             .flex()

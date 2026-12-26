@@ -1,5 +1,3 @@
-#![cfg_attr(target_family = "wasm", no_main)]
-
 use std::ops::Range;
 
 use gpui::{
@@ -10,8 +8,6 @@ use gpui::{
     point, prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::*;
-
-use crate::theme::Theme;
 
 actions!(
     text_input,
@@ -25,12 +21,10 @@ actions!(
         SelectAll,
         Home,
         End,
-        ShowCharacterPalette,
         Paste,
         Cut,
         Copy,
         Submit,
-        Quit,
     ]
 );
 
@@ -53,12 +47,10 @@ impl TextInput {
         placeholder: impl Into<SharedString>,
         content: impl Into<SharedString>,
         cx: &mut Context<Self>,
-        theme: Theme,
         on_change: impl Fn(SharedString, &mut Window, &mut App) + 'static,
         on_submit: impl Fn(SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        let _ = theme;
         Self {
             focus_handle,
             content: content.into(),
@@ -179,15 +171,6 @@ impl TextInput {
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
         }
-    }
-
-    fn show_character_palette(
-        &mut self,
-        _: &ShowCharacterPalette,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        window.show_character_palette();
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -687,7 +670,6 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
