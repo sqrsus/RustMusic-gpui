@@ -16,9 +16,12 @@ license = "Apache-2.0"
 authors = ["RGmusic"]
 
 [profile.release]
-lto = true
-strip = true
-codegen-units = 1
+opt-level = "z"      # 从 3 改为 "z"，以体积为目标
+lto = true           # 从 "thin" 改为 true（full LTO），裁剪更彻底
+codegen-units = 1    # 从 16 改为 1，允许更激进的跨单元优化
+debug = false        # 与 0 等价，明确关闭
+strip = true         # 新增：去除符号表，通常收益最大
+panic = "abort"      # 新增：去掉栈展开代码（可选，见下方说明）
 
 [profile.dev.package."*"]
 opt-level = 2
