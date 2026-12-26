@@ -36,7 +36,9 @@ PrivilegesRequiredOverridesAllowed=dialog
 ShowLanguageDialog=no
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+; 语言文件随仓库分发（installer\ChineseSimplified.isl，取自 issrc is-6_7_1），
+; 不依赖 Inno Setup 安装目录自带的 Languages 翻译文件（GitHub runner 上并未安装中文语言包）
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
