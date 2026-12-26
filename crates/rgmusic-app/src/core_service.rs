@@ -20,6 +20,45 @@ use rgmusic_platform::media::MediaMsg;
 
 use crate::online::{OnlineCard, OnlineSource, OnlineTrack};
 
+const TASK_WORKERS: usize = 8;
+
+type BoxTask = Box<dyn FnOnce() + Send + 'static>;
+
+fn task_pool() -> &'static Sender<BoxTask> {
+    static POOL: std::sync::OnceLock<Sender<BoxTask>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = async_channel::unbounded::<BoxTask>();
+        for worker in 0..TASK_WORKERS {
+            let rx = rx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("rgmusic-task-{worker}"))
+                .spawn(move || {
+                    while let Ok(task) = rx.recv_blocking() {
+                        task();
+                    }
+                });
+        }
+        tx
+    })
+}
+
+/// Run a short-lived background request on the shared pool instead of
+/// spawning an OS thread per click/request.
+fn spawn_task<F>(task: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    match task_pool().try_send(Box::new(task)) {
+        Ok(()) => {}
+        Err(async_channel::TrySendError::Full(original))
+        | Err(async_channel::TrySendError::Closed(original)) => {
+            let _ = std::thread::Builder::new()
+                .name("rgmusic-task-fallback".into())
+                .spawn(move || original());
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum CoreSignal {
     LibraryReloaded,
@@ -100,6 +139,7 @@ pub struct CoreService {
     signal_tx: Sender<CoreSignal>,
     signal_rx: Receiver<CoreSignal>,
     request_id: AtomicU64,
+    lyrics_seq: Arc<AtomicU64>,
     app_data: PathBuf,
 }
 
@@ -217,7 +257,9 @@ impl CoreService {
             .and_then(|v| v.parse().ok())
             .unwrap_or(2 * 1024 * 1024 * 1024);
         let output_device = db::get_setting(&conn, "output_device").filter(|s| !s.is_empty());
-        drop(conn);
+        // Migrate legacy plaintext credentials into the OS keyring before any
+        // platform login state is read. No-op when the settings table has none.
+        rgmusic_core::credentials::migrate_legacy(&conn);
 
         let events = EventBus::new();
         let (smtc_tx, smtc_rx) = std::sync::mpsc::channel::<SmtcMsg>();
@@ -242,11 +284,10 @@ impl CoreService {
             output_device,
         )?;
         engine.set_pitch_preserve(pitch_preserve);
-        engine.fx.set_enabled(true);
         let engine = Arc::new(engine);
         let host: Arc<dyn Host> = Arc::new(rgmusic_platform::DesktopHost::new());
         let core = AppCore::new(
-            db::init(&app_data.join("library.db"))?,
+            conn,
             engine,
             app_data.clone(),
             events.clone(),
@@ -260,6 +301,7 @@ impl CoreService {
             signal_tx,
             signal_rx,
             request_id: AtomicU64::new(1),
+            lyrics_seq: Arc::new(AtomicU64::new(0)),
             app_data,
         }))
     }
@@ -381,6 +423,21 @@ impl CoreService {
     pub fn snapshot(&self) -> Option<rgmusic_core::engine::PlayStateSnapshot> {
         self.core.engine.snapshot()
     }
+    /// Latest FFT band snapshot for frame-based polling (no event fan-out).
+    pub fn latest_spectrum(&self) -> Option<Vec<f32>> {
+        let value = self.core.events.latest("fx://spectrum")?;
+        let bands = value.get("bands")?.as_array()?;
+        Some(
+            bands
+                .iter()
+                .filter_map(|v| v.as_f64())
+                .map(|v| v as f32)
+                .collect(),
+        )
+    }
+    pub fn set_fx_enabled(&self, enabled: bool) {
+        self.core.engine.fx.set_enabled(enabled);
+    }
     pub fn seek(&self, ms: u64) -> Result<(), String> {
         let ticket = self.core.engine.reserve_seek();
         self.core.engine.seek(ms, ticket)
@@ -388,7 +445,7 @@ impl CoreService {
     pub fn online_search(&self, source: OnlineSource, keyword: String, offset: i64) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let page = (offset / 30) + 1;
             let result: Result<(Vec<OnlineTrack>, i64), String> = pollster::block_on(async {
                 match source {
@@ -458,7 +515,7 @@ impl CoreService {
 
     pub fn online_toplists(&self, source: OnlineSource) {
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let value: Result<serde_json::Value, String> = pollster::block_on(async {
                 match source {
                     OnlineSource::Netease => rgmusic_core::api::netease_toplists().await,
@@ -485,7 +542,7 @@ impl CoreService {
     pub fn online_playlist(&self, source: OnlineSource, id: String, page: i64) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let result: Result<serde_json::Value, String> = pollster::block_on(async {
                 let parsed = id.parse::<i64>().unwrap_or(0);
                 match source {
@@ -522,7 +579,7 @@ impl CoreService {
     pub fn online_recommend(&self) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let result = pollster::block_on(rgmusic_core::api::netease_daily_recommend(&core));
             match result {
                 Ok(value) => {
@@ -546,7 +603,7 @@ impl CoreService {
         let tx = self.signal_tx.clone();
         let request_id = self.request_id.fetch_add(1, Ordering::SeqCst);
         let key = track.key();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let result = pollster::block_on(async {
                 match track.source {
                     OnlineSource::Netease => {
@@ -651,7 +708,7 @@ impl CoreService {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
         let key = track.key();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let result = pollster::block_on(rgmusic_core::api::like_online(
                 &core,
                 track.source.key().to_string(),
@@ -680,7 +737,7 @@ impl CoreService {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
         let key = track.key();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             if matches!(track.source, OnlineSource::Bilibili | OnlineSource::Navidrome) {
                 let _ = tx.send_blocking(CoreSignal::Error(
                     "该音源暂不支持下载".to_string(),
@@ -716,7 +773,7 @@ impl CoreService {
     pub fn navidrome_connect(&self, server: String, username: String, password: String) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let req = rgmusic_core::api::navidrome::NdSaveReq {
                 server,
                 username,
@@ -738,7 +795,7 @@ impl CoreService {
     pub fn bilibili_add(&self, input: String) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::bilibili_add(&core, input)) {
                 Ok(count) => {
                     let _ = tx.send_blocking(CoreSignal::SourceStatus(format!(
@@ -754,7 +811,7 @@ impl CoreService {
 
     pub fn online_qr_create(&self, source: OnlineSource) {
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let result: Result<(String, String), String> = pollster::block_on(async {
                 match source {
                     OnlineSource::Netease => {
@@ -781,7 +838,7 @@ impl CoreService {
     pub fn online_qr_check(&self, source: OnlineSource, key: String) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let result = pollster::block_on(async {
                 match source {
                     OnlineSource::Netease => {
@@ -814,7 +871,7 @@ impl CoreService {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
         let key = track.key();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let result = pollster::block_on(async {
                 match track.source {
                     OnlineSource::Netease => {
@@ -856,7 +913,7 @@ impl CoreService {
     pub fn recognize_start(&self) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::recognize::recognize_start(
                 &core,
                 Some("loopback".to_string()),
@@ -889,7 +946,7 @@ impl CoreService {
     pub fn online_download_list(&self) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::download::downloaded_online_list(&core)) {
                 Ok(entries) => {
                     let tracks = entries
@@ -925,7 +982,7 @@ impl CoreService {
     pub fn load_settings(&self) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::get_settings(&core)) {
                 Ok(settings) => {
                     let _ = tx.send_blocking(CoreSignal::SettingsLoaded(settings));
@@ -940,7 +997,7 @@ impl CoreService {
     pub fn set_quality(&self, source: OnlineSource, quality: String) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let result = pollster::block_on(rgmusic_core::api::set_play_quality(
                 &core,
                 source.key().to_string(),
@@ -960,7 +1017,7 @@ impl CoreService {
     pub fn set_close_action(&self, action: String) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::set_close_action(&core, action)) {
                 Ok(()) => {
                     let _ = tx.send_blocking(CoreSignal::SettingsChanged);
@@ -975,7 +1032,7 @@ impl CoreService {
     pub fn set_auto_update(&self, enabled: bool) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::set_auto_update(&core, enabled)) {
                 Ok(()) => {
                     let _ = tx.send_blocking(CoreSignal::SettingsChanged);
@@ -990,7 +1047,7 @@ impl CoreService {
     pub fn set_wasapi_exclusive(&self, enabled: bool) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::set_wasapi_exclusive(&core, enabled)) {
                 Ok(()) => {
                     let _ = tx.send_blocking(CoreSignal::SettingsChanged);
@@ -1005,7 +1062,7 @@ impl CoreService {
     pub fn cache_stats(&self) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::cache_stats(&core)) {
                 Ok(value) => {
                     let bytes = value.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1022,7 +1079,7 @@ impl CoreService {
     pub fn clear_cache(&self) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::clear_cache(&core)) {
                 Ok(_) => {
                     let _ = tx.send_blocking(CoreSignal::SettingsChanged);
@@ -1074,7 +1131,7 @@ impl CoreService {
     pub fn delete_tracks_async(&self, ids: Vec<i64>) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::delete_tracks(&core, ids)) {
                 Ok(_) => {
                     let _ = tx.send_blocking(CoreSignal::LibraryReloaded);
@@ -1089,7 +1146,7 @@ impl CoreService {
     pub fn check_update_async(&self) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::check_update(&core)) {
                 Ok(info) => {
                     let _ = tx.send_blocking(CoreSignal::UpdateChecked(info));
@@ -1104,7 +1161,7 @@ impl CoreService {
     pub fn download_update_async(&self, info: rgmusic_core::updater::UpdateInfo) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             let Some(url) = info.asset_url.clone() else {
                 let _ = tx.send_blocking(CoreSignal::UpdateDownloadFailed("更新包地址无效".into()));
                 return;
@@ -1138,7 +1195,7 @@ impl CoreService {
     pub fn install_update_async(&self, path: String) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             if let Err(message) =
                 pollster::block_on(rgmusic_core::api::install_update(&core, path))
             {
@@ -1150,8 +1207,16 @@ impl CoreService {
     pub fn load_lyrics_async(&self, track_id: i64) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
-            match pollster::block_on(rgmusic_core::api::get_lyrics(&core, track_id)) {
+        // Invalidate any older in-flight lyric fetch so stale responses are
+        // dropped instead of overwriting the newly selected track's lyrics.
+        let seq = self.lyrics_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let token = self.lyrics_seq.clone();
+        spawn_task(move || {
+            let result = pollster::block_on(rgmusic_core::api::get_lyrics(&core, track_id));
+            if token.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            match result {
                 Ok(payload) => {
                     let _ = tx.send_blocking(CoreSignal::Lyrics { track_id, payload });
                 }
@@ -1166,7 +1231,7 @@ impl CoreService {
     pub fn prepare_skin_image_async(&self, path: String) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(move || {
+        spawn_task(move || {
             match pollster::block_on(rgmusic_core::api::skin::prepare_skin_image(
                 &core, path,
             )) {
@@ -1183,7 +1248,7 @@ impl CoreService {
     pub fn update_tags_async(&self, req: rgmusic_core::api::UpdateTrackTagsReq) {
         let core = self.core.clone();
         let tx = self.signal_tx.clone();
-        std::thread::spawn(
+        spawn_task(
             move || match pollster::block_on(rgmusic_core::api::update_track_tags(&core, req)) {
                 Ok(meta) => {
                     let _ = tx.send_blocking(CoreSignal::TagUpdated(meta));

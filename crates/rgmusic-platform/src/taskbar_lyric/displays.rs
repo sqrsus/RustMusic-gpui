@@ -40,6 +40,11 @@ pub struct DisplayInfo {
     pub primary: bool,
     /// 该显示器当前是否有任务栏（副屏热插拔后可能短暂为 false）
     pub has_taskbar: bool,
+    /// 显示器工作区几何（与窗口/托盘坐标同一虚拟桌面坐标系）
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// 枚举系统显示器（任意线程可调用，纯查询无窗口操作）
@@ -78,11 +83,16 @@ unsafe extern "system" fn enum_monitor_proc(
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
     let ok = GetMonitorInfoW(hmon, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO);
     if ok.as_bool() {
+        let rc = info.monitorInfo.rcMonitor;
         (*out).push(DisplayInfo {
             id: device_string(&info.szDevice),
             name: String::new(),
             primary: (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
             has_taskbar: false,
+            x: rc.left,
+            y: rc.top,
+            width: (rc.right - rc.left).max(0) as u32,
+            height: (rc.bottom - rc.top).max(0) as u32,
         });
     }
     windows::core::BOOL(1)

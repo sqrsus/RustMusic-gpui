@@ -1,6 +1,9 @@
 # P5 core API 映射清单
 
-由 `crates/rgmusic-core/src/api` 的公开函数自动生成。`UI 已接入` 表示 P5 GPUI 已有入口；`核心已映射` 表示命令存在、可继续在 P6/P7 补入口或低频保留。
+由 `scripts/gen_p5_api_mapping.py` 扫描 `crates/rgmusic-core/src/api` 自动生成，不要手工编辑。
+
+- `UI 已接入`：`crates/rgmusic-app/src` 中存在同名函数的调用或 CoreService 包装入口（包括直接调用平台 host 的同功能入口）。
+- `核心已映射`：核心层已实现并测试，但当前 GPUI 界面尚未调用/暴露该能力。
 
 | 模块 | 方法 | 状态 |
 | --- | --- | --- |
@@ -31,20 +34,19 @@
 | desktop_lyrics.rs | `desktop_lyrics_is_open` | 核心已映射 |
 | desktop_lyrics.rs | `dlyrics_menubar_line` | 核心已映射 |
 | desktop_lyrics.rs | `menubar_extension_install` | 核心已映射 |
-| desktop_lyrics.rs | `menubar_extension_install` | 核心已映射 |
 | desktop_lyrics.rs | `dlyrics_taskbar_line` | 核心已映射 |
-| desktop_lyrics.rs | `taskbar_lyrics_set_enabled` | 核心已映射 |
-| desktop_lyrics.rs | `taskbar_lyrics_list_displays` | 核心已映射 |
-| desktop_lyrics.rs | `taskbar_lyrics_set_display` | 核心已映射 |
+| desktop_lyrics.rs | `taskbar_lyrics_set_enabled` | UI 已接入 |
+| desktop_lyrics.rs | `taskbar_lyrics_list_displays` | UI 已接入 |
+| desktop_lyrics.rs | `taskbar_lyrics_set_display` | UI 已接入 |
 | desktop_lyrics.rs | `dlyrics_taskbar_set_lines` | 核心已映射 |
 | desktop_lyrics.rs | `dlyrics_taskbar_color` | 核心已映射 |
 | download/mod.rs | `prepare_playlist_download_dir` | 核心已映射 |
 | download/mod.rs | `cleanup_empty_download_subdir` | 核心已映射 |
 | download/mod.rs | `like_online` | UI 已接入 |
 | download/mod.rs | `download_online` | UI 已接入 |
-| download/mod.rs | `liked_online_list` | UI 已接入 |
+| download/mod.rs | `liked_online_list` | 核心已映射 |
 | download/mod.rs | `downloaded_online_list` | UI 已接入 |
-| download/mod.rs | `recent_online_list` | UI 已接入 |
+| download/mod.rs | `recent_online_list` | 核心已映射 |
 | download/mod.rs | `save_dir_get` | 核心已映射 |
 | download/mod.rs | `save_dir_set` | 核心已映射 |
 | kugou.rs | `kugou_search` | UI 已接入 |
@@ -64,26 +66,24 @@
 | kugou.rs | `kugou_playlist_tracks` | 核心已映射 |
 | kugou.rs | `kugou_user_playlists` | 核心已映射 |
 | kugou.rs | `kugou_import_playlist` | 核心已映射 |
-| library.rs | `list_tracks` | 核心已映射 |
+| library.rs | `list_tracks` | UI 已接入 |
 | library.rs | `get_scan_state` | 核心已映射 |
 | library.rs | `list_folders` | 核心已映射 |
-| library.rs | `add_folder` | 核心已映射 |
+| library.rs | `add_folder` | UI 已接入 |
 | library.rs | `remove_folder` | 核心已映射 |
-| library.rs | `rescan` | 核心已映射 |
+| library.rs | `rescan` | UI 已接入 |
 | library.rs | `open_folder` | 核心已映射 |
 | library.rs | `drop_paths` | 核心已映射 |
-| library.rs | `like_track` | 核心已映射 |
-| library.rs | `like_tracks` | 核心已映射 |
+| library.rs | `like_track` | UI 已接入 |
+| library.rs | `like_tracks` | UI 已接入 |
 | library.rs | `delete_track` | 核心已映射 |
-| library.rs | `delete_tracks` | 核心已映射 |
-| library.rs | `update_track_tags` | 核心已映射 |
-| lyrics.rs | `get_lyrics` | 核心已映射 |
+| library.rs | `delete_tracks` | UI 已接入 |
+| library.rs | `update_track_tags` | UI 已接入 |
+| lyrics.rs | `get_lyrics` | UI 已接入 |
 | lyrics.rs | `search_local_lyric_candidates` | 核心已映射 |
 | lyrics.rs | `apply_local_lyric_candidate` | 核心已映射 |
 | lyrics.rs | `clear_local_lyric_match` | 核心已映射 |
 | lyrics.rs | `export_local_lyric` | 核心已映射 |
-| mod.rs | `resolve_play` | 核心已映射 |
-| mod.rs | `blocking` | 核心已映射 |
 | navidrome.rs | `navidrome_save` | UI 已接入 |
 | navidrome.rs | `navidrome_connect` | UI 已接入 |
 | navidrome.rs | `navidrome_forget` | 核心已映射 |
@@ -104,7 +104,7 @@
 | netease.rs | `netease_qr_create` | UI 已接入 |
 | netease.rs | `netease_qr_check` | UI 已接入 |
 | netease.rs | `netease_like_list` | 核心已映射 |
-| netease.rs | `netease_like` | UI 已接入 |
+| netease.rs | `netease_like` | 核心已映射 |
 | netease.rs | `netease_lyric` | UI 已接入 |
 | netease.rs | `netease_logout` | 核心已映射 |
 | netease.rs | `netease_toplists` | UI 已接入 |
@@ -117,22 +117,22 @@
 | playback.rs | `list_output_devices` | 核心已映射 |
 | playback.rs | `set_output_device` | 核心已映射 |
 | playback.rs | `engine_preload_next` | 核心已映射 |
-| playback.rs | `play_track` | 核心已映射 |
+| playback.rs | `play_track` | UI 已接入 |
 | playback.rs | `set_wasapi_exclusive` | UI 已接入 |
 | playback.rs | `play_pause` | 核心已映射 |
 | playback.rs | `get_play_state` | 核心已映射 |
-| playback.rs | `pause` | 核心已映射 |
-| playback.rs | `resume` | 核心已映射 |
-| playback.rs | `stop` | 核心已映射 |
-| playback.rs | `seek` | 核心已映射 |
-| playback.rs | `set_volume_live` | 核心已映射 |
-| playback.rs | `set_volume` | 核心已映射 |
-| playback.rs | `set_speed` | 核心已映射 |
-| playback.rs | `set_eq` | 核心已映射 |
+| playback.rs | `pause` | UI 已接入 |
+| playback.rs | `resume` | UI 已接入 |
+| playback.rs | `stop` | UI 已接入 |
+| playback.rs | `seek` | UI 已接入 |
+| playback.rs | `set_volume_live` | UI 已接入 |
+| playback.rs | `set_volume` | UI 已接入 |
+| playback.rs | `set_speed` | UI 已接入 |
+| playback.rs | `set_eq` | UI 已接入 |
 | playback.rs | `set_audio_dsp` | 核心已映射 |
 | playback.rs | `fx_set_enabled` | 核心已映射 |
 | playback.rs | `sleep_timer_set` | 核心已映射 |
-| playlists.rs | `list_playlists` | 核心已映射 |
+| playlists.rs | `list_playlists` | UI 已接入 |
 | playlists.rs | `get_playlist_entries` | 核心已映射 |
 | playlists.rs | `create_playlist` | 核心已映射 |
 | playlists.rs | `delete_playlist` | 核心已映射 |
@@ -176,18 +176,16 @@
 | settings.rs | `set_play_quality` | UI 已接入 |
 | settings.rs | `set_close_action` | UI 已接入 |
 | settings.rs | `get_settings` | UI 已接入 |
-| settings.rs | `set_language` | 核心已映射 |
-| settings.rs | `sync_system_lang` | 核心已映射 |
 | settings.rs | `set_auto_update` | UI 已接入 |
 | settings.rs | `get_cache_dir` | 核心已映射 |
 | settings.rs | `set_cache_dir` | 核心已映射 |
 | settings.rs | `clear_cache` | UI 已接入 |
 | settings.rs | `cache_stats` | UI 已接入 |
-| settings.rs | `set_cache_limit` | UI 已接入 |
-| settings.rs | `global_hotkeys_get` | UI 已接入 |
-| settings.rs | `global_hotkeys_set` | UI 已接入 |
-| skin.rs | `asset_scope_allow` | UI 已接入 |
-| skin.rs | `prepare_skin_image` | 核心已映射 |
+| settings.rs | `set_cache_limit` | 核心已映射 |
+| settings.rs | `global_hotkeys_get` | 核心已映射 |
+| settings.rs | `global_hotkeys_set` | 核心已映射 |
+| skin.rs | `asset_scope_allow` | 核心已映射 |
+| skin.rs | `prepare_skin_image` | UI 已接入 |
 | skin.rs | `remove_skin_image` | 核心已映射 |
 | sources.rs | `list_sources` | 核心已映射 |
 | sources.rs | `add_source` | 核心已映射 |
@@ -195,9 +193,9 @@
 | sources.rs | `play_source` | 核心已映射 |
 | updater.rs | `check_update` | UI 已接入 |
 | updater.rs | `auto_check_update` | 核心已映射 |
-| updater.rs | `download_update` | 核心已映射 |
-| updater.rs | `cancel_update_download` | 核心已映射 |
-| updater.rs | `install_update` | 核心已映射 |
+| updater.rs | `download_update` | UI 已接入 |
+| updater.rs | `cancel_update_download` | UI 已接入 |
+| updater.rs | `install_update` | UI 已接入 |
 | window.rs | `enter_mini_mode` | 核心已映射 |
 | window.rs | `exit_mini_mode` | 核心已映射 |
 | window.rs | `set_fullscreen` | 核心已映射 |
@@ -205,4 +203,6 @@
 | window.rs | `main_paint_ready` | 核心已映射 |
 | window.rs | `drain_wake_events` | 核心已映射 |
 | window.rs | `get_app_info` | 核心已映射 |
-| window.rs | `open_url` | 核心已映射 |
+| window.rs | `open_url` | UI 已接入 |
+
+合计 197 个公开 API：UI 已接入 66 个，核心已映射 131 个。

@@ -39,6 +39,9 @@ impl AppCore {
         events: Arc<EventBus>,
         host: Arc<dyn Host>,
     ) -> Arc<Self> {
+        let close_to_tray = db::get_setting(&db, "close_action")
+            .map(|action| action != "exit")
+            .unwrap_or(true);
         Arc::new(Self {
             db: Mutex::new(db),
             engine,
@@ -47,7 +50,7 @@ impl AppCore {
             host,
             scan_last: Mutex::new(serde_json::json!({ "active": false, "done": 0, "total": 0 })),
             dlyrics_locked: AtomicBool::new(false),
-            close_to_tray: AtomicBool::new(true),
+            close_to_tray: AtomicBool::new(close_to_tray),
             sleep_deadline_ms: AtomicU64::new(0),
             dlyrics_state: Mutex::new(serde_json::json!({})),
             library_rev: AtomicU64::new(0),
@@ -55,6 +58,11 @@ impl AppCore {
             pending_wake_events: Mutex::new(Vec::new()),
             player: Mutex::new(PlayerController::default()),
         })
+    }
+
+    /// Authoritative queue/player state machine.
+    pub fn player(&self) -> parking_lot::MutexGuard<'_, PlayerController> {
+        self.player.lock()
     }
 
     /// Resolve the effective cache root (`cache_dir` setting, else app data).

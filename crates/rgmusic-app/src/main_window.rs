@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,21 @@ use gpui::{
 use rgmusic_platform::hotkeys::HotkeyAction;
 use rgmusic_platform::media::{MediaAction, MediaMsg};
 use rgmusic_platform::tray::{TrayAction, TrayService};
+
+fn window_hwnd(window: &Window) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            if let RawWindowHandle::Win32(win) = handle.as_raw() {
+                return win.hwnd.get() as isize;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    0
+}
 
 use crate::actions::*;
 use crate::assets;
@@ -109,6 +125,7 @@ pub struct MainWindow {
     core: Option<Arc<CoreService>>,
     tray_text: String,
     core_signals: Option<Receiver<CoreSignal>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     folder_tx: Sender<PathBuf>,
     folder_rx: Receiver<PathBuf>,
     scan: Option<ScanState>,
@@ -122,8 +139,11 @@ pub struct MainWindow {
     progress_ms: u64,
     volume: f32,
     last_volume: f32,
+    fade_target: f32,
+    fade_remaining: u8,
     speed: f32,
     shuffle: bool,
+    shuffle_order: Vec<usize>,
     repeat: bool,
     repeat_one: bool,
     query: String,
@@ -140,6 +160,7 @@ pub struct MainWindow {
     search: Entity<TextInput>,
     focus_handle: FocusHandle,
     geometry: WindowGeometry,
+    #[cfg_attr(not(windows), allow(dead_code))]
     hwnd: isize,
     _search_sub: gpui::Subscription,
     _online_search_sub: gpui::Subscription,
@@ -220,7 +241,7 @@ pub struct MainWindow {
 #[derive(Debug, Clone)]
 struct QrState {
     key: String,
-    image: String,
+    image_path: Option<PathBuf>,
     status: String,
 }
 
@@ -281,7 +302,6 @@ impl MainWindow {
                 "搜索歌曲、歌手或专辑",
                 "",
                 cx,
-                theme,
                 |_text, _window, _cx| {},
                 |_text, _window, _cx| {},
             )
@@ -295,7 +315,6 @@ impl MainWindow {
                 "搜索在线曲库（回车或点击搜索）",
                 "",
                 cx,
-                theme,
                 |_text, _window, _cx| {},
                 |_text, _window, _cx| {},
             )
@@ -304,11 +323,11 @@ impl MainWindow {
             this.online_query = input.read(cx).text().to_string();
             cx.notify();
         });
-        let nav_server = cx.new(|cx| TextInput::new("Navidrome 服务器地址", "", cx, theme, |_, _, _| {}, |_, _, _| {}));
-        let nav_user = cx.new(|cx| TextInput::new("用户名", "", cx, theme, |_, _, _| {}, |_, _, _| {}));
-        let nav_pass = cx.new(|cx| TextInput::new("密码", "", cx, theme, |_, _, _| {}, |_, _, _| {}));
-        let nav_query = cx.new(|cx| TextInput::new("搜索 Navidrome 曲库", "", cx, theme, |_, _, _| {}, |_, _, _| {}));
-        let bili_input = cx.new(|cx| TextInput::new("B 站视频 / 收藏夹 / UP 主链接", "", cx, theme, |_, _, _| {}, |_, _, _| {}));
+        let nav_server = cx.new(|cx| TextInput::new("Navidrome 服务器地址", "", cx, |_, _, _| {}, |_, _, _| {}));
+        let nav_user = cx.new(|cx| TextInput::new("用户名", "", cx, |_, _, _| {}, |_, _, _| {}));
+        let nav_pass = cx.new(|cx| TextInput::new("密码", "", cx, |_, _, _| {}, |_, _, _| {}));
+        let nav_query = cx.new(|cx| TextInput::new("搜索 Navidrome 曲库", "", cx, |_, _, _| {}, |_, _, _| {}));
+        let bili_input = cx.new(|cx| TextInput::new("B 站视频 / 收藏夹 / UP 主链接", "", cx, |_, _, _| {}, |_, _, _| {}));
 
         let PlatformHandles {
             tray,
@@ -321,16 +340,7 @@ impl MainWindow {
             core,
         } = handles;
         let geometry = window_state::load();
-        let mut hwnd = 0isize;
-        #[cfg(windows)]
-        {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(handle) = window.window_handle() {
-                if let RawWindowHandle::Win32(win) = handle.as_raw() {
-                    hwnd = win.hwnd.get() as isize;
-                }
-            }
-        }
+        let hwnd = window_hwnd(window);
         let data = match &core {
             Some(service) => {
                 let tracks = service.list_tracks();
@@ -388,6 +398,9 @@ impl MainWindow {
             .and_then(|t| queue.iter().position(|id| *id == t.id))
             .unwrap_or(0);
         let appearance = AppearancePrefs::load();
+        if let Some(service) = &core {
+            service.set_fx_enabled(appearance.fx_enabled);
+        }
         let taskbar_prefs = load_taskbar_prefs();
         if let Some(service) = &core {
             let color = if taskbar_prefs.color.is_empty() {
@@ -405,6 +418,11 @@ impl MainWindow {
                 .host
                 .taskbar_lyrics_set_enabled(taskbar_prefs.enabled);
         }
+        let shuffle_order = if session.shuffle {
+            rgmusic_core::player::build_shuffle_order(queue.len(), queue_pos as i32)
+        } else {
+            Vec::new()
+        };
         let mut this = Self {
             theme,
             nav: Nav::Library,
@@ -426,8 +444,11 @@ impl MainWindow {
             progress_ms,
             volume,
             last_volume: volume.max(0.05),
+            fade_target: volume,
+            fade_remaining: 0,
             speed,
             shuffle: session.shuffle,
+            shuffle_order,
             repeat: session.repeat == 1,
             repeat_one: session.repeat == 2,
             query: String::new(),
@@ -594,6 +615,17 @@ impl MainWindow {
     }
 
     fn tick(&mut self) {
+        if self.fade_remaining > 0 {
+            self.fade_remaining -= 1;
+            let level = if self.fade_remaining == 0 {
+                self.fade_target
+            } else {
+                self.fade_target * (5 - self.fade_remaining) as f32 / 6.0
+            };
+            if let Some(core) = &self.core {
+                core.set_volume_live(level);
+            }
+        }
         if let Some((_, at)) = &self.toast {
             if at.elapsed() > Duration::from_secs(3) {
                 self.toast = None;
@@ -631,6 +663,9 @@ impl MainWindow {
             .map(|core| core.drain_events())
             .unwrap_or_default();
         self.process_core_events(events);
+        if let Some(spectrum) = self.core.as_ref().and_then(|core| core.latest_spectrum()) {
+            self.spectrum = spectrum;
+        }
         let signals = self.core_signals.clone();
         if let Some(rx) = signals {
             while let Ok(signal) = rx.try_recv() {
@@ -715,9 +750,10 @@ impl MainWindow {
                         }
                     }
                     CoreSignal::OnlineQr { key, image } => {
+                        self.clear_online_qr();
                         self.online_qr = Some(QrState {
                             key,
-                            image,
+                            image_path: decode_qr_image(&image),
                             status: "waiting".into(),
                         });
                     }
@@ -726,7 +762,7 @@ impl MainWindow {
                             qr.status = status.clone();
                         }
                         if status == "success" {
-                            self.online_qr = None;
+                            self.clear_online_qr();
                             self.show_toast(
                                 if nickname.is_empty() {
                                     "登录成功".into()
@@ -738,7 +774,7 @@ impl MainWindow {
                                 core.load_settings();
                             }
                         } else if status == "expired" {
-                            self.online_qr = None;
+                            self.clear_online_qr();
                             self.show_toast("二维码已过期，请重新获取".into());
                         }
                     }
@@ -808,6 +844,9 @@ impl MainWindow {
                 }
                 self.playing = snapshot.state.playing;
                 self.progress_ms = snapshot.pos;
+                if snapshot.state.playing && snapshot.pos > 1000 && self.fail_streak > 0 {
+                    self.fail_streak = 0;
+                }
             } else if self
                 .current_track()
                 .map(|t| !t.is_demo)
@@ -1010,25 +1049,117 @@ impl MainWindow {
         self.current = current_id
             .and_then(|id| self.data.tracks.iter().position(|t| t.id == id))
             .or_else(|| (!self.data.tracks.is_empty()).then_some(0));
-        self.queue = self.data.tracks.iter().map(|t| t.id).collect();
+        // Preserve the user's queue ordering across library reloads; only drop
+        // deleted tracks and append newly discovered ones.
+        let track_ids: HashSet<i64> = self.data.tracks.iter().map(|t| t.id).collect();
+        let old_queue = std::mem::take(&mut self.queue);
+        let mut new_queue: Vec<i64> = old_queue
+            .into_iter()
+            .filter(|id| track_ids.contains(id))
+            .collect();
+        let queued: HashSet<i64> = new_queue.iter().copied().collect();
+        for track in &self.data.tracks {
+            if !queued.contains(&track.id) {
+                new_queue.push(track.id);
+            }
+        }
+        self.queue = new_queue;
         self.queue_pos = current_id
             .and_then(|id| self.queue.iter().position(|qid| *qid == id))
             .unwrap_or(0);
+        self.rebuild_shuffle_order();
         if let Some(scan) = &mut self.scan {
             scan.active = false;
         }
         self.show_toast(format!("曲库已更新：{} 首", self.data.tracks.len()).into());
     }
 
+    fn should_close_to_tray(&self) -> bool {
+        self.core
+            .as_ref()
+            .map(|service| service.core.close_to_tray.load(Ordering::Relaxed))
+            .unwrap_or(true)
+    }
+
+    fn clear_online_qr(&mut self) {
+        if let Some(qr) = self.online_qr.take() {
+            if let Some(path) = qr.image_path {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// Intercept the main-window close request. Returns `true` when the window
+    /// should actually close (exit action), `false` when it was hidden to tray.
+    pub fn on_window_close_requested(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.should_close_to_tray() {
+            self.save_session();
+            self.clear_online_qr();
+            return true;
+        }
+        self.save_session();
+        let hidden = {
+            #[cfg(windows)]
+            {
+                if self.hwnd != 0 {
+                    rgmusic_platform::win::show_window(self.hwnd, false);
+                    true
+                } else {
+                    false
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                _window.minimize_window();
+                true
+            }
+        };
+        if hidden {
+            log::info!("[window] hidden to tray");
+            false
+        } else {
+            true
+        }
+    }
+
+    fn show_main_window(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.hwnd != 0 {
+            rgmusic_platform::win::restore_window(self.hwnd);
+        }
+        cx.activate(true);
+    }
+
+    fn rebuild_shuffle_order(&mut self) {
+        self.shuffle_order = if self.shuffle {
+            rgmusic_core::player::build_shuffle_order(self.queue.len(), self.queue_pos as i32)
+        } else {
+            Vec::new()
+        };
+    }
+
+    fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        self.shuffle = !self.shuffle;
+        self.rebuild_shuffle_order();
+        self.save_session();
+        self.show_toast(if self.shuffle { "随机播放已开启" } else { "随机播放已关闭" }.into());
+        cx.notify();
+    }
+
     fn handle_tray(&mut self, actions: Vec<TrayAction>, cx: &mut Context<Self>) {
         for action in actions {
             match action {
-                TrayAction::Show => cx.activate(true),
+                TrayAction::Show => self.show_main_window(cx),
                 TrayAction::PlayPause => self.toggle_play(),
                 TrayAction::Next => self.next_track(false),
                 TrayAction::Prev => self.prev_track(),
                 TrayAction::Quit => {
                     self.save_session();
+                    self.clear_online_qr();
                     cx.quit();
                 }
             }
@@ -1094,7 +1225,7 @@ impl MainWindow {
                         self.seek_to(self.progress_ms.saturating_sub(10_000))
                     }
                     MediaAction::SetPosition(ms) => self.seek_to(ms),
-                    MediaAction::Show => cx.activate(true),
+                    MediaAction::Show => self.show_main_window(cx),
                 }
             } else {
                 match action {
@@ -1117,7 +1248,7 @@ impl MainWindow {
                     MediaAction::SetPosition(ms) => {
                         self.progress_ms = ms.min(self.current_duration())
                     }
-                    MediaAction::Show => cx.activate(true),
+                    MediaAction::Show => self.show_main_window(cx),
                 }
                 self.push_media_update();
             }
@@ -1383,11 +1514,40 @@ impl MainWindow {
         }
         let pos = self.queue_pos.min(len - 1);
         let next = if self.shuffle {
-            let mut next = (pos + 3) % len;
-            if next == pos && len > 1 {
-                next = (pos + 1) % len;
+            if self.shuffle_order.len() != len {
+                self.shuffle_order =
+                    rgmusic_core::player::build_shuffle_order(len, pos as i32);
             }
-            next
+            let cur = self
+                .shuffle_order
+                .iter()
+                .position(|&i| i == pos)
+                .unwrap_or(0);
+            let mut idx = cur + 1;
+            if idx >= len {
+                if self.repeat {
+                    self.shuffle_order =
+                        rgmusic_core::player::build_shuffle_order(len, pos as i32);
+                    idx = if len > 1 { 1 } else { 0 };
+                } else {
+                    self.playing = false;
+                    if let Some(core) = &self.core {
+                        core.stop();
+                    }
+                    return;
+                }
+            }
+            let candidate = self.shuffle_order[idx];
+            if candidate == pos && len > 1 {
+                self.shuffle_order =
+                    rgmusic_core::player::build_shuffle_order(len, pos as i32);
+                self.shuffle_order
+                    .get(1)
+                    .copied()
+                    .unwrap_or((pos + 1) % len)
+            } else {
+                candidate
+            }
         } else if pos + 1 < len {
             pos + 1
         } else if self.repeat {
@@ -1448,12 +1608,15 @@ impl MainWindow {
                 .position(|qid| *qid == id)
                 .unwrap_or(0);
         }
+        if self.shuffle && self.shuffle_order.len() != self.queue.len() {
+            self.shuffle_order =
+                rgmusic_core::player::build_shuffle_order(self.queue.len(), self.queue_pos as i32);
+        }
         self.current = Some(index);
         self.online_current = None;
         self.online_lyrics_key = None;
         self.up_next = None;
         self.progress_ms = 0;
-        self.fail_streak = 0;
         self.context_menu = None;
         self.data.tracks[index].last_played = now_secs();
         if demo {
@@ -1473,7 +1636,9 @@ impl MainWindow {
                     self.progress_ms = pos;
                 }
                 self.playing = true;
-                self.fade_in();
+                self.fade_target = self.volume;
+                self.fade_remaining = 5;
+                core.set_volume_live(0.0);
                 self.save_session();
             }
             Err(e) => {
@@ -1630,21 +1795,6 @@ impl MainWindow {
         }
     }
 
-    fn fade_in(&self) {
-        let Some(core) = &self.core else {
-            return;
-        };
-        let core = core.clone();
-        let target = self.volume;
-        std::thread::spawn(move || {
-            core.set_volume_live(0.0);
-            for step in 1..=8 {
-                std::thread::sleep(Duration::from_millis(25));
-                core.set_volume_live(target * step as f32 / 8.0);
-            }
-        });
-    }
-
     fn seek_from_x(&mut self, x: f32) {
         let bounds = self.progress_bounds.get();
         let width = bounds.size.width.as_f32();
@@ -1682,6 +1832,7 @@ impl MainWindow {
     fn change_volume(&mut self, volume: f32) {
         let volume = volume.clamp(0.0, 1.0);
         self.volume = volume;
+        self.fade_remaining = 0;
         if volume > 0.0 {
             self.last_volume = volume;
         }
@@ -1892,6 +2043,9 @@ impl MainWindow {
     fn toggle_skin_fx(&mut self) {
         self.fx_enabled = !self.fx_enabled;
         AppearancePrefs::update(|prefs| prefs.fx_enabled = self.fx_enabled);
+        if let Some(core) = &self.core {
+            core.set_fx_enabled(self.fx_enabled);
+        }
     }
 
     fn choose_custom_skin(&mut self) {
@@ -1989,7 +2143,7 @@ impl MainWindow {
             self.show_toast("Demo 曲目没有可编辑的本地标签".into());
             return;
         }
-        let (id, title, artist, album, album_artist, track_no, year, theme) = (
+        let (id, title, artist, album, album_artist, track_no, year, _theme) = (
             track.id,
             track.title.to_string(),
             track.artist.to_string(),
@@ -2000,13 +2154,13 @@ impl MainWindow {
             self.theme,
         );
         let title_input = cx.new(|cx| {
-            TextInput::new("标题", &title, cx, theme, |_, _, _| {}, |_, _, _| {})
+            TextInput::new("标题", &title, cx, |_, _, _| {}, |_, _, _| {})
         });
         let artist_input = cx.new(|cx| {
-            TextInput::new("歌手", &artist, cx, theme, |_, _, _| {}, |_, _, _| {})
+            TextInput::new("歌手", &artist, cx, |_, _, _| {}, |_, _, _| {})
         });
         let album_input = cx.new(|cx| {
-            TextInput::new("专辑", &album, cx, theme, |_, _, _| {}, |_, _, _| {})
+            TextInput::new("专辑", &album, cx, |_, _, _| {}, |_, _, _| {})
         });
         self.tag_modal = Some(TagEditState {
             id,
@@ -2021,6 +2175,7 @@ impl MainWindow {
 
         fn queue_reorder(&mut self, from: usize, to: usize) {
             reorder_queue(&mut self.queue, &mut self.queue_pos, from, to);
+            self.rebuild_shuffle_order();
         }
 
         fn queue_move(&mut self, pos: usize, delta: isize) {
@@ -2038,6 +2193,7 @@ impl MainWindow {
         } else if self.queue_pos == target {
             self.queue_pos = pos;
         }
+        self.rebuild_shuffle_order();
     }
 
     fn queue_remove(&mut self, pos: usize) {
@@ -2050,6 +2206,7 @@ impl MainWindow {
         } else if pos == self.queue_pos {
             self.queue_pos = self.queue_pos.min(self.queue.len().saturating_sub(1));
         }
+        self.rebuild_shuffle_order();
     }
 
     fn batch_like(&mut self, liked: bool) {
@@ -2267,10 +2424,12 @@ impl MainWindow {
         self.delete_confirm = None;
         self.queue_open = false;
         self.context_menu = None;
+        self.clear_online_qr();
         cx.notify();
     }
     fn on_quit(&mut self, _: &QuitApp, _window: &mut Window, cx: &mut Context<Self>) {
         self.save_session();
+        self.clear_online_qr();
         cx.quit();
     }
 
@@ -2559,7 +2718,13 @@ impl MainWindow {
                     )
                     .child(
                         ui::icon_button("tb-close", "✕", t, false, 34.0, 13.0)
-                            .on_click(|_, window, _| window.remove_window()),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.on_window_close_requested(window, cx) {
+                                    cx.quit();
+                                } else {
+                                    cx.notify();
+                                }
+                            })),
                     ),
             )
             .into_any_element()
@@ -2788,9 +2953,7 @@ impl MainWindow {
                             .child(
                                 ui::button("lib-shuffle", format!("⇄  {}", "随机播放"), t, ui::ButtonKind::Secondary)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shuffle = !this.shuffle;
-                                        this.show_toast("随机播放已切换".into());
-                                        cx.notify();
+                                        this.toggle_shuffle(cx);
                                     })),
                             )
                             .child(
@@ -4336,7 +4499,6 @@ impl MainWindow {
     fn render_online_qr_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let qr = self.online_qr.as_ref()?;
         let t = self.theme;
-        let image_path = decode_qr_image(&qr.image);
         let status = match qr.status.as_str() {
             "scanned" => "已扫码，请在手机上确认",
             "success" => "登录成功",
@@ -4362,11 +4524,11 @@ impl MainWindow {
                                     .flex_col()
                                     .items_center()
                                     .gap_2()
-                                    .child(if let Some(path) = image_path {
+                                    .child(if let Some(path) = qr.image_path.as_ref() {
                                         div()
                                             .size(px(240.0))
                                             .bg(t.bg_elevated)
-                                            .child(img(path).size(px(240.0)))
+                                            .child(img(path.clone()).size(px(240.0)))
                                             .into_any_element()
                                     } else {
                                         div()
@@ -4388,7 +4550,7 @@ impl MainWindow {
                                     .child(
                                         ui::button("qr-close", "关闭", t, ui::ButtonKind::Ghost)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.online_qr = None;
+                                                this.clear_online_qr();
                                                 cx.notify();
                                             })),
                                     ),
@@ -5021,7 +5183,7 @@ impl MainWindow {
                         div()
                             .text_size(px(12.0))
                             .text_color(t.text_muted)
-                            .child("应用内：Space 播放/暂停 · Ctrl+←/→ 切歌 · Ctrl+F 搜索 · Ctrl+T 主题 · Ctrl+L 语言"),
+                            .child("应用内：Space 播放/暂停 · Ctrl+←/→ 切歌 · Ctrl+↑/↓ 音量 · Ctrl+F 搜索 · Ctrl+T 主题 · Ctrl+, 设置 · Ctrl+Q 退出"),
                     ),
             )
             .child(
@@ -5043,7 +5205,7 @@ impl MainWindow {
                         div()
                             .text_size(px(12.0))
                             .text_color(t.text_muted)
-                            .child("快捷键：Space 播放/暂停 · Ctrl+←/→ 切歌 · Ctrl+F 搜索 · Ctrl+T 主题"),
+                            .child("快捷键：Space 播放/暂停 · Ctrl+←/→ 切歌 · Ctrl+↑/↓ 音量 · Ctrl+F 搜索 · Ctrl+T 主题 · Ctrl+, 设置"),
                     )
                     .child(
                         div()
@@ -5230,8 +5392,7 @@ impl MainWindow {
                             .child(
                                 ui::icon_button("pl-shuffle", "⇄", t, self.shuffle, 32.0, 14.0)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shuffle = !this.shuffle;
-                                        cx.notify();
+                                        this.toggle_shuffle(cx);
                                     })),
                             )
                             .child(
@@ -6031,13 +6192,19 @@ impl MainWindow {
     }
 }
 
+static QR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn decode_qr_image(data_url: &str) -> Option<PathBuf> {
     use base64::Engine;
     let raw = data_url
         .strip_prefix("data:image/png;base64,")
         .unwrap_or(data_url);
     let bytes = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
-    let path = std::env::temp_dir().join("rgmusic-qr.png");
+    let seq = QR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "rgmusic-qr-{}-{seq}.png",
+        std::process::id()
+    ));
     std::fs::write(&path, bytes).ok()?;
     Some(path)
 }

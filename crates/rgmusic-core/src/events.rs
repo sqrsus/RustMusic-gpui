@@ -171,7 +171,10 @@ impl EventBus {
     }
 
     pub fn subscribe(&self) -> Receiver<Arc<CoreEvent>> {
-        let (tx, rx) = async_channel::unbounded();
+        // Bounded fan-out so a stalled subscriber cannot grow memory without
+        // bound; real-time state (player://state, fx://spectrum, ...) is
+        // available through `latest()` for frame-based polling.
+        let (tx, rx) = async_channel::bounded(2048);
         self.subscribers.lock().push(tx);
         rx
     }
@@ -197,6 +200,13 @@ impl EventBus {
     /// frequency snapshots such as position and FFT).
     pub fn latest(&self, topic: &str) -> Option<Value> {
         self.latest.lock().get(topic).cloned()
+    }
+
+    /// Update a latest-value snapshot without fanning it out to subscribers.
+    /// Used for high-frequency visual data (e.g. `fx://spectrum` at ~30Hz)
+    /// where the UI polls `latest()` instead of processing one event per frame.
+    pub fn publish_latest(&self, topic: &str, payload: Value) {
+        self.latest.lock().insert(topic.to_string(), payload);
     }
 }
 
@@ -224,5 +234,14 @@ mod tests {
         let ev = rx.try_recv().unwrap();
         assert_eq!(ev.target(), EventTarget::DesktopLyrics);
         assert_eq!(ev.topic(), "dlyrics://state");
+    }
+
+    #[test]
+    fn latest_only_snapshot_does_not_fan_out() {
+        let bus = EventBus::new();
+        let rx = bus.subscribe();
+        bus.publish_latest("fx://spectrum", json!({ "bands": [0.5] }));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(bus.latest("fx://spectrum").unwrap()["bands"][0], 0.5);
     }
 }

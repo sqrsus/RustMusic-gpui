@@ -216,9 +216,10 @@ mod tests {
         // 写入一个超过 60s 的孤儿封面文件，验证 gc_orphan_covers 仅回收孤儿而保留被引用原图与 _s 小图
         let orphan = dir.join("covers").join("legacy_orphan.jpg");
         fs::write(&orphan, b"stale").unwrap();
-        let old_time = filetime::FileTime::from_unix_time(1_700_000_000, 0);
-        filetime::set_file_mtime(&orphan, old_time).unwrap();
-        filetime::set_file_mtime(&p1, old_time).unwrap();
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let old_times = || std::fs::FileTimes::new().set_modified(old_time);
+        std::fs::set_times(&orphan, old_times()).unwrap();
+        std::fs::set_times(&p1, old_times()).unwrap();
 
         let mut refs = HashSet::new();
         refs.insert(p1.clone());

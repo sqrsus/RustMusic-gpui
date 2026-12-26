@@ -232,7 +232,7 @@ fn move_file_safe(src: &std::path::Path, dst: &std::path::Path) -> Result<bool, 
     // 尽量保留原有修改时间（LRU 清理依据）
     if let Ok(meta) = std::fs::metadata(src) {
         if let Ok(mtime) = meta.modified() {
-            let _ = filetime::set_file_mtime(dst, filetime::FileTime::from_system_time(mtime));
+            let _ = std::fs::set_times(dst, std::fs::FileTimes::new().set_modified(mtime));
         }
     }
     let removed = std::fs::remove_file(src).is_ok();

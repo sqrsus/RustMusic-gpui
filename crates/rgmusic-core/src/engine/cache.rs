@@ -226,9 +226,9 @@ impl Engine {
         }
         if cache.exists() && cache.metadata().map(|m| m.len() > 0).unwrap_or(false) {
             // 命中缓存：更新访问时间（LRU 依据），当前曲目直接播放
-            let _ = filetime::set_file_mtime(
+            let _ = std::fs::set_times(
                 &cache,
-                filetime::FileTime::from_system_time(std::time::SystemTime::now()),
+                std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()),
             );
             let mut info = info;
             info.path = cache.to_string_lossy().into_owned();
@@ -722,15 +722,6 @@ fn download_inner(
     }
     let _ = &title_hint;
     Ok(())
-}
-
-fn db_lookup_source(conn: &rusqlite::Connection, url: &str) -> Option<(i64, String)> {
-    conn.query_row(
-        "SELECT id, title FROM sources WHERE url = ?1",
-        rusqlite::params![url],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .ok()
 }
 
 #[test]

@@ -5,9 +5,13 @@
 //!   若声卡驱动不支持则回退原生 mix format + 纯 Rust 线性重采样。
 //! - 非 Windows 平台：编译期提供干净占位实现，保证跨平台 CI 通过。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use super::shazam::TARGET_SAMPLE_RATE;
 
@@ -110,6 +114,7 @@ pub fn downmix_and_resample_to_16k(
 }
 
 /// 计算一段 16kHz i16 采样的归一化音量电平（0.0 ~ 1.0）
+#[cfg(windows)]
 fn rms_level(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;

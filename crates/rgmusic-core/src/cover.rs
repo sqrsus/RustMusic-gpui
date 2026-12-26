@@ -309,10 +309,10 @@ pub fn fetch_cover_to_cache(
     if dest.metadata().is_ok_and(|m| m.len() > 0) {
         // LRU 按文件淘汰，原图命中时同步保活小图。旧缓存缺小图就在本次
         // 读取时补齐，避免整个歌单长期回退到 600px 解码。
-        let now = filetime::FileTime::from_system_time(SystemTime::now());
-        let _ = filetime::set_file_mtime(&dest, now);
+        let now = SystemTime::now();
+        let _ = std::fs::set_times(&dest, std::fs::FileTimes::new().set_modified(now));
         if thumb_dest.metadata().is_ok_and(|m| m.len() > 0) {
-            let _ = filetime::set_file_mtime(&thumb_dest, now);
+            let _ = std::fs::set_times(&thumb_dest, std::fs::FileTimes::new().set_modified(now));
         } else if let Ok(reader) = image::ImageReader::open(&dest)
             .and_then(|reader| reader.with_guessed_format())
         {
