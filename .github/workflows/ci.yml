@@ -1,10 +1,7 @@
 name: CI
 
+# 代码推送到仓库后不自动构建；需要检查时在 Actions 页面选择 CI → Run workflow 手动触发。
 on:
-  push:
-    branches: [main]
-  pull_request:
-  # 手动触发（含在 fork 上跑而不必开 PR）
   workflow_dispatch:
 
 jobs:

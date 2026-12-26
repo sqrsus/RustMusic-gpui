@@ -1,12 +1,12 @@
 name: Release
 
-# 打 tag（v0.6.0 之类）时在云端用 Cargo 构建 Windows x64 GPUI 安装包并上传草稿 Release。
+# 手动触发（workflow_dispatch）：推送到仓库（含推送 tag）不会自动构建，
+# 需在 Actions 页面选择 Release → Run workflow 手动编译。
+# 在 main 分支上触发时只构建并保留 artifact，不碰 Release；
+# 在 tag 上触发时会创建草稿 Release 并上传未签名安装包。
 # 签名私钥（installer/signing.key）始终离线保管，草稿中的安装包须在本机补签 .sig
 # 并核对无误后再转正发布；Linux / macOS 打包留待 P8 独立阶段。
-# 手动触发（workflow_dispatch）只构建、保留 artifact，不碰 Release。
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
